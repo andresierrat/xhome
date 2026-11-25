@@ -1,0 +1,13 @@
+# Contraseñas y configuración local
+.env
+.env.*
+!.env.example
+
+# Entornos y archivos temporales de Python
+.venv/
+__pycache__/
+*.pyc
+
+# Dependencias y compilación del dashboard
+node_modules/
+dist/
