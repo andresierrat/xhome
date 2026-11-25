@@ -34,7 +34,7 @@ DB_CONFIG = {
 # Conecta la API al broker MQTT y mantiene la comunicación.
 mqttc = mqtt.Client(CallbackAPIVersion.VERSION2)
 mqttc.username_pw_set("arduino", os.environ["MQTT_PASSWORD"])
-mqttc.connect("192.168.1.68", 1883, 60)
+mqttc.connect("127.0.0.1", 1883, 60)
 mqttc.loop_start()
 
 # Abre una conexión con la base de datos.
@@ -160,8 +160,8 @@ class LecturaNueva(BaseModel):
     id_sensor: int
     valor: float
 
-# Define el estado del LED recibido desde la página.
-class EstadoLed(BaseModel):
+# Define el estado de los actuadores recibido desde la página.
+class EstadoActuador(BaseModel):
     estado: int
 
 # Guarda una lectura y devuelve 201 cuando se crea correctamente.
@@ -198,15 +198,52 @@ def crear_lectura(lectura: LecturaNueva):
         cur.close()
         cn.close()
 
-@app.post("/actuadores/led")
-def controlar_led(orden: EstadoLed):
+# Recibe una orden para controlar las luces de un piso.
+@app.post("/actuadores/led/{piso}")
+def controlar_led(piso: str, orden: EstadoActuador):
+    if piso not in ("arriba", "abajo"):
+        raise HTTPException(
+            status_code=400,
+            detail="El piso debe ser arriba o abajo",
+        )
+
     if orden.estado not in (0, 1):
         raise HTTPException(
             status_code=400,
             detail="El estado debe ser 0 o 1",
         )
 
-    mqttc.publish("actuadores/led", str(orden.estado))
+    mqttc.publish(f"actuadores/led/{piso}", str(orden.estado))
+
+    return {
+        "mensaje": "Orden enviada",
+        "piso": piso,
+        "estado": orden.estado,
+    }
+
+# Recibe una orden para activar o desactivar la alarma.
+@app.post("/actuadores/buzzer")
+def controlar_buzzer(orden: EstadoActuador):
+    if orden.estado not in (0, 1):
+        raise HTTPException(
+            status_code=400,
+            detail="El estado debe ser 0 o 1",
+        )
+
+    mqttc.publish("actuadores/buzzer", str(orden.estado))
+
+    return {"mensaje": "Orden enviada", "estado": orden.estado}
+
+# Recibe la selección de vista para la pantalla OLED.
+@app.post("/actuadores/oled")
+def controlar_oled(orden: EstadoActuador):
+    if orden.estado not in (1, 2, 3, 4, 5, 6, 7):
+        raise HTTPException(
+            status_code=400,
+            detail="La vista debe ser un número del 1 al 7",
+        )
+
+    mqttc.publish("actuadores/oled", str(orden.estado))
 
     return {"mensaje": "Orden enviada", "estado": orden.estado}
 

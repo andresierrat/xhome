@@ -23,7 +23,6 @@ def on_connect(client, userdata, flags, reason_code, properties):
     client.subscribe("sensores/temperatura")
     client.subscribe("sensores/presion")
     client.subscribe("sensores/distancia")
-    client.subscribe("sensores/mq-6")
     client.subscribe("sensores/mq-135")
     client.subscribe("sensores/luz")
     client.subscribe("sensores/lluvia")
@@ -61,7 +60,7 @@ def insert_distancia(valor):
     print(f"Se inserto un valor con id: {nuevo_id}")
     cur.close()
 
-def insert_mq6(valor):
+def insert_mq135(valor):
     sql= """
         INSERT INTO lecturas (id_sensor, valor) VALUES (%s,%s)
     """
@@ -72,7 +71,7 @@ def insert_mq6(valor):
     print(f"Se inserto un valor con id: {nuevo_id}")
     cur.close()
 
-def insert_mq135(valor):
+def insert_luz(valor):
     sql= """
         INSERT INTO lecturas (id_sensor, valor) VALUES (%s,%s)
     """
@@ -83,23 +82,12 @@ def insert_mq135(valor):
     print(f"Se inserto un valor con id: {nuevo_id}")
     cur.close()
 
-def insert_luz(valor):
-    sql= """
-        INSERT INTO lecturas (id_sensor, valor) VALUES (%s,%s)
-    """
-    cur = cn.cursor()
-    cur.execute(sql, (6,valor))
-    cn.commit()
-    nuevo_id = cur.lastrowid
-    print(f"Se inserto un valor con id: {nuevo_id}")
-    cur.close()
-
 def insert_lluvia(valor):
     sql= """
         INSERT INTO lecturas (id_sensor, valor) VALUES (%s,%s)
     """
     cur = cn.cursor()
-    cur.execute(sql, (7,valor))
+    cur.execute(sql, (6,valor))
     cn.commit()
     nuevo_id = cur.lastrowid
     print(f"Se inserto un valor con id: {nuevo_id}")
@@ -113,8 +101,6 @@ def on_message(client, userdata, msg):
         insert_presion(msg.payload)
     elif(msg.topic=="sensores/distancia"):
         insert_distancia(msg.payload)
-    elif(msg.topic=="sensores/mq-6"):
-        insert_mq6(msg.payload)
     elif(msg.topic=="sensores/mq-135"):
         insert_mq135(msg.payload)
     elif(msg.topic=="sensores/luz"):
@@ -129,5 +115,5 @@ mqttc = mqtt.Client(CallbackAPIVersion.VERSION2)
 mqttc.on_connect = on_connect
 mqttc.on_message = on_message
 mqttc.username_pw_set("arduino", os.environ["MQTT_PASSWORD"])
-mqttc.connect("192.168.1.68", 1883, 60)
+mqttc.connect("127.0.0.1", 1883, 60)
 mqttc.loop_forever()

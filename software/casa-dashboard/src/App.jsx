@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getJSON } from "./api";
+import { getJSON, controlarLed, controlarBuzzer, controlarOled} from "./api";
 import Tarjetas from "./components/Tarjetas";
 import GraficaLinea from "./components/GraficaLinea";
 import GraficaBarras from "./components/GraficaBarras";
@@ -53,6 +53,36 @@ export default function App() {
     setLecturas([]);
   }
 
+  // Envía la orden de las luces y muestra cualquier error.
+  async function enviarOrdenLed(piso, estado) {
+    try {
+      await controlarLed(piso, estado);
+      setError(null);
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  // Envía la orden de la alarma y muestra cualquier error.
+  async function enviarOrdenBuzzer(estado) {
+    try {
+      await controlarBuzzer(estado);
+      setError(null);
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  // Envía la selección de vista de la pantalla OLED y muestra cualquier error.
+  async function enviarOrdenOled(estado) {
+    try {
+      await controlarOled(estado);
+      setError(null);
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
   return (
     <main>
       <header>
@@ -63,6 +93,62 @@ export default function App() {
       {error && <p className="error">No pude leer la API: {error}</p>}
 
       <Tarjetas ultimas={ultimas} />
+      <section className="panel">
+        <h2>Control de luces</h2>
+
+        <h3>Piso de abajo</h3>
+        <button onClick={() => enviarOrdenLed("abajo", 1)}>
+          Encender
+        </button>
+        <button onClick={() => enviarOrdenLed("abajo", 0)}>
+          Apagar
+        </button>
+
+        <h3>Piso de arriba</h3>
+        <button onClick={() => enviarOrdenLed("arriba", 1)}>
+          Encender
+        </button>
+        <button onClick={() => enviarOrdenLed("arriba", 0)}>
+          Apagar
+        </button>
+      </section>
+
+      <section className="panel">
+        <h2>Alarma</h2>
+
+        <button onClick={() => enviarOrdenBuzzer(1)}>
+          Activar
+        </button>
+        <button onClick={() => enviarOrdenBuzzer(0)}>
+          Desactivar
+        </button>
+      </section>
+
+      <section className="panel">
+        <h2>Pantalla OLED</h2>
+
+        <button onClick={() => enviarOrdenOled(1)}>
+          Hora y bienvenida
+        </button>
+        <button onClick={() => enviarOrdenOled(2)}>
+          Temperatura
+        </button>
+        <button onClick={() => enviarOrdenOled(3)}>
+          Presión
+        </button>
+        <button onClick={() => enviarOrdenOled(4)}>
+          Distancia
+        </button>
+        <button onClick={() => enviarOrdenOled(5)}>
+          MQ-135
+        </button>
+        <button onClick={() => enviarOrdenOled(6)}>
+          Luz
+        </button>
+        <button onClick={() => enviarOrdenOled(7)}>
+          Lluvia
+        </button>
+      </section>
 
       <section className="panel">
         <div className="panel-head">

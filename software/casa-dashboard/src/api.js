@@ -17,3 +17,54 @@ export async function getJSON(ruta) {
 export function hora(fechaHora) {
   return fechaHora.slice(11, 16);
 }
+
+// Envía una orden para controlar las luces de un piso.
+export async function controlarLed(piso, estado) {
+  const respuesta = await fetch(API_URL + `/actuadores/led/${piso}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ estado }),
+  });
+
+  if (!respuesta.ok) {
+    throw new Error("No se pudo enviar la orden a las luces");
+  }
+
+  return respuesta.json();
+}
+
+// Envía una orden para activar o desactivar la alarma.
+export async function controlarBuzzer(estado) {
+  const respuesta = await fetch(API_URL + "/actuadores/buzzer", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ estado }),
+  });
+
+  if (!respuesta.ok) {
+    throw new Error("No se pudo enviar la orden a la alarma");
+  }
+
+  return respuesta.json();
+}
+
+// Envía la selección de vista para la pantalla OLED.
+export async function controlarOled(estado) {
+  const respuesta = await fetch(API_URL + "/actuadores/oled", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ estado }),
+  });
+
+  if (!respuesta.ok) {
+    throw new Error("No se pudo enviar la orden a la pantalla OLED");
+  }
+
+  return respuesta.json();
+}

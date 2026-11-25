@@ -26,10 +26,9 @@ VALUES
     ('BMP 280 temperatura', 'temperatura', '°C', 'cocina', 'sensores/temperatura'),
     ('BMP 280 presion', 'presion', 'hPa', 'techo', 'sensores/presion'),
     ('VL53L0X', 'distancia', 'mm', 'entrada', 'sensores/distancia'),
-    ('MQ-6', 'gas', 'ADC', 'cocina', 'sensores/mq-6'),
     ('MQ-135', 'gas', 'ADC', 'cocina', 'sensores/mq-135'),
     ('Fotorresistencia LDR', 'luz', 'ADC', 'techo', 'sensores/luz'),
-    ('Lluvia', 'lluvia', '0/1', 'techo', 'sensores/lluvia')
+    ('HW-028', 'lluvia', '0/1', 'techo', 'sensores/lluvia')
 ON DUPLICATE KEY UPDATE
     tipo = VALUES(tipo),
     unidad = VALUES(unidad),
