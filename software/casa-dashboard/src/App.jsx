@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getJSON, controlarLed, controlarBuzzer, controlarOled} from "./api";
+import { getJSON, controlarLed, controlarBuzzer, controlarOled, controlarPuerta} from "./api";
 import Tarjetas from "./components/Tarjetas";
 import GraficaLinea from "./components/GraficaLinea";
 import GraficaBarras from "./components/GraficaBarras";
@@ -83,6 +83,16 @@ export default function App() {
     }
   }
 
+  // Envia la orden de la puerta y muestra cualquier error.
+  async function enviarOrdenPuerta(estado) {
+    try {
+      await controlarPuerta(estado);
+      setError(null);
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
   return (
     <main>
       <header>
@@ -147,6 +157,17 @@ export default function App() {
         </button>
         <button onClick={() => enviarOrdenOled(7)}>
           Lluvia
+        </button>
+      </section>
+
+      <section className="panel">
+        <h2>Puerta</h2>
+
+        <button onClick={() => enviarOrdenPuerta(1)}>
+          Abrir
+        </button>
+        <button onClick={() => enviarOrdenPuerta(0)}>
+          Cerrar
         </button>
       </section>
 

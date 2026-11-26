@@ -68,3 +68,20 @@ export async function controlarOled(estado) {
 
   return respuesta.json();
 }
+
+// Envia una orden para abrir o cerrar la puerta.
+export async function controlarPuerta(estado) {
+  const respuesta = await fetch(API_URL + "/actuadores/puerta", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ estado }),
+  });
+
+  if (!respuesta.ok) {
+    throw new Error("No se pudo enviar la orden a la puerta");
+  }
+
+  return respuesta.json();
+}

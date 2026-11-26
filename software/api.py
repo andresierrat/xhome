@@ -247,6 +247,19 @@ def controlar_oled(orden: EstadoActuador):
 
     return {"mensaje": "Orden enviada", "estado": orden.estado}
 
+# Envia una orden para abrir o cerrar la puerta.
+@app.post("/actuadores/puerta")
+def controlar_puerta(orden: EstadoActuador):
+    if orden.estado not in (0, 1):
+        raise HTTPException(
+            status_code=400,
+            detail="El estado debe ser 0 (cerrar) o 1 (abrir)",
+        )
+
+    mqttc.publish("actuadores/puerta", str(orden.estado))
+
+    return {"mensaje": "Orden enviada", "estado": orden.estado}
+
 @app.delete("/lecturas/{id_lectura}")
 def eliminar_lectura(id_lectura: int):
     cn = conectar()

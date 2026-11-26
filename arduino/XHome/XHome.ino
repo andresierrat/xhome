@@ -1,0 +1,468 @@
+// Bibliotecas para Wi-Fi, MQTT, sensores, OLED, fecha y hora, y credenciales locales.
+#include <WiFiS3.h>
+#include <PubSubClient.h>
+#include <Wire.h>
+#include <Adafruit_BMP280.h>
+#include <Adafruit_VL53L0X.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <Servo.h>
+#include <WiFiUdp.h>
+#include <NTPClient.h>
+#include "RTC.h"
+#include "passwords.h"
+
+
+
+
+// Clientes para la conexión Wi-Fi y MQTT.
+WiFiClient wifiClient;
+PubSubClient mqttClient(wifiClient);
+
+// PENDIENTE: sustituir por la IPv4 de la computadora conectada al hotspot.
+IPAddress broker(0, 0, 0, 0);
+
+// Configura NTP con un desfase de UTC-6 para sincronizar el RTC al iniciar.
+WiFiUDP ntpUDP;
+NTPClient relojNtp(ntpUDP, "pool.ntp.org", -6 * 3600, 60000);
+
+// Indica si el RTC ya tiene una fecha y hora sincronizadas.
+bool relojSincronizado = false;
+
+// Programa las lecturas de los sensores cada 5000 milisegundos.
+unsigned long ultimaLectura = 0;
+const unsigned long intervaloLectura = 5000;
+
+// Sensor de temperatura y presión.
+Adafruit_BMP280 bmp;
+
+// Sensor de distancia.
+Adafruit_VL53L0X distancia;
+
+// Pines provisionales: entradas analogicas de gas y luz, y salida DO del modulo de lluvia.
+const int pinMq135 = A0;
+const int pinLuz = A1;
+const int pinLluvia = 2;
+
+// Pantalla OLED de 128 x 64 pixeles conectada al bus I2C.
+const int anchoPantalla = 128;
+const int altoPantalla = 64;
+const int direccionOled = 0x3C;
+Adafruit_SSD1306 pantalla(anchoPantalla, altoPantalla, &Wire, -1);
+
+// Ultimas mediciones compartidas por la publicacion MQTT y las vistas de la OLED.
+float temperatura = 0;
+float presion = 0;
+int gas = 0;
+int luz = 0;
+int lluvia = 0;
+int distanciaMm = 0;
+bool distanciaValida = false;
+
+// Vista inicial: fecha, hora y bienvenida.
+int vistaOled = 1;
+
+// Indica si ya se tomaron las primeras lecturas.
+bool lecturasDisponibles = false;
+
+// Programa el refresco de la OLED cada 1000 milisegundos.
+unsigned long ultimaPantalla = 0;
+const unsigned long intervaloPantalla = 1000;
+
+// Guarda las ordenes recibidas desde la pagina.
+int ordenLedAbajo = 0;
+int ordenLedArriba = 0;
+int ordenBuzzer = 0;
+
+// Servo para abrir y cerrar la puerta desde el dashboard.
+Servo servoPuerta;
+
+// Pin y angulos provisionales: ajustar con la maqueta.
+const int pinServo = 9;
+const int anguloCerrado = 0;
+const int anguloAbierto = 90;
+
+
+
+
+// Inicializa entradas, sensores, OLED, Wi-Fi, reloj y configuracion MQTT.
+void setup() {
+  // Inicia el puerto serie para mostrar mensajes de diagnostico.
+  Serial.begin(9600);
+
+  // Configura como entradas los pines de MQ-135, LDR y lluvia.
+  pinMode(pinMq135, INPUT);
+  pinMode(pinLuz, INPUT);
+  pinMode(pinLluvia, INPUT);
+
+  // Configura el servo y ordena cerrar la puerta al iniciar.
+  servoPuerta.attach(pinServo);
+  servoPuerta.write(anguloCerrado);
+
+  // Inicia el bus I2C compartido por BMP280, VL53L0X y OLED.
+  Wire.begin();
+
+  // Busca el BMP280 en la direccion 0x76.
+  bool sensorDetectado = bmp.begin(0x76);
+
+  if (!sensorDetectado) {
+    // Prueba la direccion alternativa si no respondio en 0x76.
+    sensorDetectado = bmp.begin(0x77);
+  }
+
+  if (!sensorDetectado) {
+    // Informa del fallo y detiene el programa si no encuentra el sensor.
+    Serial.println("No se encontro el BMP280.");
+    while (true) {
+      delay(1000);
+    }
+  }
+
+  // Inicia el sensor de distancia y comprueba que responda.
+  if (!distancia.begin()) {
+    Serial.println("No se encontro el VL53L0X.");
+
+    while (true) {
+      delay(1000);
+    }
+  }
+
+  // Inicializa la OLED y detiene el programa si la biblioteca no puede iniciarla.
+  if (!pantalla.begin(SSD1306_SWITCHCAPVCC, direccionOled)) {
+    Serial.println("No se pudo iniciar la OLED.");
+
+    while (true) {
+      delay(1000);
+    }
+  }
+
+  // Muestra el mensaje inicial de bienvenida.
+  pantalla.clearDisplay();
+  pantalla.setTextSize(1);
+  pantalla.setTextColor(SSD1306_WHITE);
+  pantalla.setCursor(0, 0);
+  pantalla.println("Bienvenido a XHome");
+  pantalla.println("Iniciando...");
+  pantalla.display();
+
+  // Inicia la conexion al punto de acceso con las credenciales guardadas.
+  WiFi.begin(ssid, wifiPassword);
+
+  // Espera la conexion Wi-Fi y muestra el progreso por Serial.
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(1000);
+    Serial.println("Conectando al WiFi...");
+  }
+
+  // Confirma la conexion y muestra la IP asignada al Arduino.
+  Serial.println("WiFi conectado");
+  Serial.print("IP del Arduino: ");
+  Serial.println(WiFi.localIP());
+
+  // Inicia el reloj interno y el cliente de hora por internet.
+  RTC.begin();
+  relojNtp.begin();
+
+  // Intenta sincronizar el RTC una vez; si falla, continua sin hora sincronizada.
+  if (relojNtp.forceUpdate()) {
+    RTCTime horaInicial(relojNtp.getEpochTime());
+    RTC.setTime(horaInicial);
+
+    relojSincronizado = true;
+    Serial.println("Fecha y hora sincronizadas.");
+  } else {
+    Serial.println("No se pudo obtener la fecha y hora.");
+  }
+
+  // Configura la dirección y el puerto del broker MQTT.
+  mqttClient.setServer(broker, 1883);
+
+  // Indica que funcion procesara los mensajes MQTT recibidos.
+  mqttClient.setCallback(callback);
+}
+
+
+
+
+// Atiende MQTT, toma y publica lecturas, y refresca la OLED.
+void loop() {
+  // Intenta recuperar el Wi-Fi antes de conectar a MQTT.
+  if (WiFi.status() != WL_CONNECTED) {
+    mqttClient.disconnect();
+    wifiClient.stop();
+
+    Serial.println("Conectando al WiFi...");
+    WiFi.begin(ssid, wifiPassword);
+    delay(10000);
+    return;
+  }
+  // Intenta conectar al broker si no hay conexión MQTT.
+  if (!mqttClient.connected()) {
+    Serial.println("Conectando a MQTT...");
+
+    // Se identifica ante el broker con su nombre de cliente y credenciales.
+    if (mqttClient.connect("XHomeArduino", mqttUser, mqttPassword)) {
+      Serial.println("MQTT conectado");
+    
+      // Escucha las ordenes de luces, alarma y para seleccionar la vista de la OLED.
+      mqttClient.subscribe("actuadores/oled");
+      mqttClient.subscribe("actuadores/led/abajo");
+      mqttClient.subscribe("actuadores/led/arriba");
+      mqttClient.subscribe("actuadores/buzzer");
+      // Escucha las ordenes para abrir o cerrar la puerta.
+      mqttClient.subscribe("actuadores/puerta");
+    } else {
+      // Muestra el error y espera cinco segundos antes de volver a intentar.
+      Serial.print("Error MQTT: ");
+      Serial.println(mqttClient.state());
+      delay(5000);
+    }
+  }
+
+  // Atiende la comunicación MQTT.
+  mqttClient.loop();
+
+  // Toma lecturas cuando han pasado al menos cinco segundos desde la anterior.
+  if (millis() - ultimaLectura >= intervaloLectura) {
+    ultimaLectura = millis();
+
+    // Actualiza temperatura y presion en las variables globales.
+    temperatura = bmp.readTemperature();
+    presion = bmp.readPressure() / 100.0;
+
+    // Toma una medicion de distancia cada cinco segundos.
+    VL53L0X_RangingMeasurementData_t medida;
+    distancia.rangingTest(&medida, false);
+
+    // Guarda la distancia si la medicion es valida.
+    distanciaValida = (medida.RangeStatus == 0);
+
+    if (distanciaValida) {
+      distanciaMm = medida.RangeMilliMeter;
+    }
+
+    // Actualiza gas, luz y lluvia en las variables globales.
+    gas = analogRead(pinMq135);
+    luz = analogRead(pinLuz);
+    lluvia = digitalRead(pinLluvia);
+
+    // Indica que ya se tomaron las primeras lecturas.
+    lecturasDisponibles = true;
+
+    // Muestra gas, luz y lluvia por Serial durante las pruebas.
+    Serial.print("MQ-135: ");
+    Serial.println(gas);
+
+    Serial.print("Luz: ");
+    Serial.println(luz);
+
+    Serial.print("Lluvia: ");
+    Serial.println(lluvia);
+
+    // Convierte gas, luz y lluvia a texto numerico sin unidades.
+    String mensajeGas = String(gas);
+    String mensajeLuz = String(luz);
+    String mensajeLluvia = String(lluvia);
+
+    // Muestra temperatura y presion por Serial durante las pruebas.
+    Serial.print("Temperatura: ");
+    Serial.print(temperatura);
+    Serial.println(" C");
+
+    Serial.print("Presion: ");
+    Serial.print(presion);
+    Serial.println(" hPa");
+
+    // Convierte temperatura y presion a texto numerico con dos decimales.
+    String mensajeTemperatura = String(temperatura, 2);
+    String mensajePresion = String(presion, 2);
+
+    // Envia un numero por topico cuando hay conexion MQTT.
+    if (mqttClient.connected()) {
+      // Publica temperatura y presion en sus respectivos topicos.
+      mqttClient.publish("sensores/temperatura", mensajeTemperatura.c_str());
+      mqttClient.publish("sensores/presion", mensajePresion.c_str());
+
+      // Publica gas, luz y lluvia en sus respectivos topicos.
+      mqttClient.publish("sensores/mq-135", mensajeGas.c_str());
+      mqttClient.publish("sensores/luz", mensajeLuz.c_str());
+      mqttClient.publish("sensores/lluvia", mensajeLluvia.c_str());
+    }
+
+    // Muestra y publica la distancia solo si la medicion es valida.
+    if (distanciaValida) {
+      Serial.print("Distancia: ");
+      Serial.print(distanciaMm);
+      Serial.println(" mm");
+
+      // Convierte la distancia en milimetros a texto numerico.
+      String mensajeDistancia = String(distanciaMm);
+
+      // Publica la distancia valida cuando MQTT esta conectado.
+      if (mqttClient.connected()) {
+        mqttClient.publish(
+          "sensores/distancia",
+          mensajeDistancia.c_str()
+        );
+      }
+    } else {
+      // Informa por Serial del fallo y omite la publicacion de distancia.
+      Serial.println("Medicion de distancia no valida.");
+    }
+  }
+
+  // Refresca la OLED cuando transcurre un segundo desde su ultima actualizacion.
+  if (millis() - ultimaPantalla >= intervaloPantalla) {
+    ultimaPantalla = millis();
+    actualizarPantalla();
+  }
+
+}
+
+
+
+
+// Dibuja una de siete vistas: bienvenida y reloj, temperatura, presion, distancia, gas, luz o lluvia.
+void actualizarPantalla() {
+  pantalla.clearDisplay();
+  pantalla.setTextSize(1);
+  pantalla.setTextColor(SSD1306_WHITE);
+  pantalla.setCursor(0, 0);
+
+  // Evita mostrar mediciones antes de la primera lectura.
+  if (!lecturasDisponibles && vistaOled != 1) {
+    pantalla.println("Esperando lecturas...");
+    pantalla.display();
+    return;
+  }
+
+  switch (vistaOled) {
+    case 1: {
+      // Muestra bienvenida, fecha y hora del reloj interno.
+      pantalla.println("Bienvenido a XHome");
+      pantalla.println();
+
+      if (relojSincronizado) {
+        RTCTime ahora;
+        RTC.getTime(ahora);
+
+        pantalla.print(ahora.getDayOfMonth());
+        pantalla.print("/");
+        pantalla.print((int)ahora.getMonth() + 1);
+        pantalla.print("/");
+        pantalla.println(ahora.getYear());
+
+        if (ahora.getHour() < 10) pantalla.print("0");
+        pantalla.print(ahora.getHour());
+        pantalla.print(":");
+
+        if (ahora.getMinutes() < 10) pantalla.print("0");
+        pantalla.print(ahora.getMinutes());
+        pantalla.print(":");
+
+        if (ahora.getSeconds() < 10) pantalla.print("0");
+        pantalla.println(ahora.getSeconds());
+      } else {
+        pantalla.println("Hora no sincronizada");
+      }
+      break;
+    }
+
+    case 2:
+      // Temperatura en grados Celsius.
+      pantalla.println("Temperatura");
+      pantalla.print(temperatura, 2);
+      pantalla.println(" C");
+      break;
+
+    case 3:
+      // Presion atmosferica en hectopascales.
+      pantalla.println("Presion");
+      pantalla.print(presion, 2);
+      pantalla.println(" hPa");
+      break;
+
+    case 4:
+      // Distancia en milimetros, solo si es valida.
+      pantalla.println("Distancia");
+
+      if (distanciaValida) {
+        pantalla.print(distanciaMm);
+        pantalla.println(" mm");
+      } else {
+        pantalla.println("Medicion no valida");
+      }
+      break;
+
+    case 5:
+      // Valor analogico del MQ-135, sin convertir a ppm.
+      pantalla.println("MQ-135");
+      pantalla.print(gas);
+      pantalla.println(" ADC");
+      break;
+
+    case 6:
+      // Valor analogico de la fotorresistencia.
+      pantalla.println("Luz");
+      pantalla.print(luz);
+      pantalla.println(" ADC");
+      break;
+
+    case 7:
+      // Muestra el nivel 0 o 1; su significado se confirmara al probar el modulo.
+      pantalla.println("Lluvia");
+      pantalla.print("Lectura digital: ");
+      pantalla.println(lluvia);
+      break;
+  }
+
+  // Envia el contenido a la pantalla.
+  pantalla.display();
+}
+
+
+
+
+// Procesa las ordenes MQTT de la OLED, luces y alarma.
+void callback(char* topic, byte* payload, unsigned int length) {
+  String mensaje = "";
+
+  // Construye el texto usando solo los bytes recibidos.
+  for (unsigned int i = 0; i < length; i++) {
+    mensaje += (char)payload[i];
+  }
+
+  // Muestra la orden recibida durante las pruebas.
+  Serial.print(topic);
+  Serial.print(" : ");
+  Serial.println(mensaje);
+
+  // Selecciona una de las siete vistas de la OLED.
+  if (String(topic) == "actuadores/oled") {
+    if (length == 1 && mensaje[0] >= '1' && mensaje[0] <= '7') {
+      vistaOled = mensaje.toInt();
+      actualizarPantalla();
+    }
+  }
+
+  // Acepta solo 0 o 1 para las luces y la alarma.
+  else if (mensaje == "0" || mensaje == "1") {
+    if (String(topic) == "actuadores/led/abajo") {
+      ordenLedAbajo = mensaje.toInt();
+    }
+    else if (String(topic) == "actuadores/led/arriba") {
+      ordenLedArriba = mensaje.toInt();
+    }
+    else if (String(topic) == "actuadores/buzzer") {
+      ordenBuzzer = mensaje.toInt();
+    }
+    // Abre o cierra la puerta segun la orden recibida.
+    else if (String(topic) == "actuadores/puerta") {
+      if (mensaje == "1") {
+        servoPuerta.write(anguloAbierto);
+      } else {
+        servoPuerta.write(anguloCerrado);
+      }
+    }
+  }
+}

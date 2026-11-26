@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+passwords.h
 
 # Entornos y archivos temporales de Python
 .venv/
