@@ -178,6 +178,10 @@ class LecturaNueva(BaseModel):
 class EstadoActuador(BaseModel):
     estado: int
 
+# Define el limite de calor recibido desde el dashboard.
+class ConfiguracionCalor(BaseModel):
+    temperatura: float
+
 # Guarda una lectura y devuelve 201 cuando se crea correctamente.
 @app.post("/lecturas", status_code=201)
 def crear_lectura(lectura: LecturaNueva):
@@ -273,6 +277,25 @@ def controlar_puerta(orden: EstadoActuador):
     mqttc.publish("actuadores/puerta", str(orden.estado))
 
     return {"mensaje": "Orden enviada", "estado": orden.estado}
+
+# Envia al Arduino el limite de calor configurado desde el dashboard.
+@app.post("/configuracion/temperatura_calor")
+def configurar_calor(configuracion: ConfiguracionCalor):
+    resultado = mqttc.publish(
+        "configuracion/temperatura_calor",
+        str(configuracion.temperatura),
+    )
+
+    if resultado.rc != mqtt.MQTT_ERR_SUCCESS:
+        raise HTTPException(
+            status_code=503,
+            detail="No se pudo enviar la temperatura al broker MQTT",
+        )
+
+    return {
+        "mensaje": "Configuración enviada",
+        "temperatura": configuracion.temperatura,
+    }
 
 @app.delete("/lecturas/{id_lectura}")
 def eliminar_lectura(id_lectura: int):

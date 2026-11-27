@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { getJSON, controlarLed, controlarBuzzer, controlarOled, controlarPuerta } from "./api";
+import { getJSON, controlarLed, controlarBuzzer, controlarOled, controlarPuerta, configurarCalor} from "./api";
 import Tarjetas from "./components/Tarjetas";
 import ControlActuador from "./components/ControlActuador";
 import GraficaLinea from "./components/GraficaLinea";
@@ -39,6 +39,12 @@ export default function App() {
   const [enviandoOled, setEnviandoOled] = useState(false);
   const [mensajeOled, setMensajeOled] = useState("");
   const bloqueoOled = useRef(false);
+
+  // Controla el envio del limite de calor al Arduino.
+  const [enviandoConfiguracion, setEnviandoConfiguracion] = useState(false);
+  const [mensajeConfiguracion, setMensajeConfiguracion] = useState("");
+  const [errorConfiguracion, setErrorConfiguracion] = useState(false);
+  const bloqueoConfiguracion = useRef(false);
 
   // Consulta las lecturas sin mezclar sus errores con los de los controles.
   useEffect(() => {
@@ -130,8 +136,10 @@ export default function App() {
   const recientes = mostradas.filter((s) => lecturaReciente(s, ahora)).length;
   const estadoConexion = ejemplo ? "Vista de ejemplo" : cargando ? "Consultando lecturas" : errorLecturas ? "Sin conexión con la API" : recientes === 6 ? "Lecturas recientes" : recientes ? `${recientes} de 6 lecturas recientes` : "Sin lecturas recientes";
 
-  // Estos limites solo afectan la interpretacion visual en esta pagina.
+  // Valida lo escrito y actualiza la interpretacion de las tarjetas.
   function cambiarLimite(clave, valor) {
+    setMensajeConfiguracion("");
+    setErrorConfiguracion(false);
     const editados = { ...valoresLimites, [clave]: valor };
     setValoresLimites(editados);
     const incompleto = Object.keys(editados).find((campo) => editados[campo].trim() === "" || !Number.isFinite(Number(editados[campo])));
@@ -156,6 +164,34 @@ export default function App() {
   }
   function cambiarEjemplo() {
     setEjemplo(!ejemplo); setPendienteOled(null); setMensajeOled("");
+    setMensajeConfiguracion(""); setErrorConfiguracion(false);
+  }
+
+  // Solo el limite de calor se envia al ventilador; los demas son visuales.
+  async function aplicarConfiguracion() {
+    if (bloqueoConfiguracion.current || errorLimites) return;
+    if (Object.values(valoresLimites).some((valor) => valor.trim() === "" || !Number.isFinite(Number(valor)))) return;
+
+    bloqueoConfiguracion.current = true;
+    setEnviandoConfiguracion(true);
+    setMensajeConfiguracion("");
+    setErrorConfiguracion(false);
+    const calor = Number(valoresLimites.calor);
+
+    try {
+      if (ejemplo) {
+        setMensajeConfiguracion("Configuración de ejemplo; no se envió a la casa.");
+      } else {
+        await configurarCalor(calor);
+        setMensajeConfiguracion(`Límite enviado: ${calor} °C. Pendiente de confirmación de Arduino.`);
+      }
+    } catch {
+      setErrorConfiguracion(true);
+      setMensajeConfiguracion("No se pudo enviar la configuración. Intenta otra vez.");
+    } finally {
+      bloqueoConfiguracion.current = false;
+      setEnviandoConfiguracion(false);
+    }
   }
   async function enviarVista() {
     if (bloqueoOled.current || esperandoOled) return;
@@ -176,14 +212,19 @@ export default function App() {
       <nav aria-label="Secciones"><a href="#lecturas">Lecturas</a><a href="#controles">Controles</a><a href="#historial">Historial</a></nav>
     </header>
     <div className="bienvenida"><div><p className="sobre-titulo">MONITOREO Y CONTROL</p><h1>Así está tu casa.</h1><p className="sub">La información importante, sin perder de vista los detalles.</p></div><div className="estado-conexion"><span className={`punto ${!errorLecturas && recientes ? "vivo" : ""}`} /><span>{estadoConexion}<small>{ultimaFecha ? `Última lectura: ${ultimaFecha.toLocaleString("es-MX", { hour12: false })}` : "Esperando datos de los sensores"}</small></span></div></div>
-    <div className="barra-utilidades"><p>Consulta automática cada 5 segundos</p><button type="button" className="boton-texto" onClick={cambiarEjemplo} disabled={enviandoOled}>{ejemplo ? "Volver a datos reales" : "Ver ejemplo de diseño"}</button></div>
+    <div className="barra-utilidades"><p>Consulta automática cada 5 segundos</p><button type="button" className="boton-texto" onClick={cambiarEjemplo} disabled={enviandoOled || enviandoConfiguracion}>{ejemplo ? "Volver a datos reales" : "Ver ejemplo de diseño"}</button></div>
     {ejemplo && <p className="aviso" role="status">Vista de ejemplo: datos y controles simulados. Ninguna orden se envía a la casa.</p>}
     {!ejemplo && errorLecturas && <p className="error" role="status">{errorLecturas} Las mediciones anteriores pueden estar desactualizadas.</p>}
 
     <section id="lecturas" aria-labelledby="titulo-lecturas"><div className="seccion-titulo"><div><p className="sobre-titulo">01 / TU ENTORNO</p><h2 id="titulo-lecturas">Lecturas de la casa</h2></div><span className="etiqueta">6 mediciones</span></div><Tarjetas ultimas={mostradas} limites={limites} ahora={ahora} />
-      <details className="ajustes"><summary>Configuración de lecturas</summary><p>Personaliza cómo se muestran la temperatura y la iluminación. Los cambios se restablecen al recargar.</p><div className="ajustes-grid">
-        {[['frio','Frío por debajo de (°C)'],['calor','Calor a partir de (°C)'],['luzBaja','Límite bajo de luz (ADC)'],['luzAlta','Límite alto de luz (ADC)']].map(([clave, texto]) => <label key={clave}>{texto}<input type="number" step={clave === 'frio' || clave === 'calor' ? '0.5' : '1'} min={clave === 'frio' || clave === 'calor' ? '-40' : '0'} value={valoresLimites[clave]} aria-invalid={errorLimites?.clave === clave} aria-describedby={errorLimites?.clave === clave ? "error-limites" : undefined} onChange={(e) => cambiarLimite(clave, e.target.value)} /></label>)}
-      </div>{errorLimites && <p className="error" id="error-limites" role="alert">{errorLimites.mensaje}</p>}<p>El límite de frío debe ser menor que el de calor, y el límite bajo de luz debe ser menor que el alto.</p></details>
+      <details className="ajustes"><summary>Configuración de lecturas</summary><p>Personaliza la temperatura y la iluminación. Al aplicar, el límite de calor también se envía al ventilador. Los campos de esta página se restablecen al recargar.</p><div className="ajustes-grid">
+        {[['frio','Frío por debajo de (°C)'],['calor','Calor a partir de (°C)'],['luzBaja','Límite bajo de luz (ADC)'],['luzAlta','Límite alto de luz (ADC)']].map(([clave, texto]) => <label key={clave}>{texto}<input type="number" step={clave === 'frio' || clave === 'calor' ? '0.5' : '1'} min={clave === 'frio' || clave === 'calor' ? '-40' : '0'} value={valoresLimites[clave]} disabled={enviandoConfiguracion} aria-invalid={errorLimites?.clave === clave} aria-describedby={errorLimites?.clave === clave ? "error-limites" : undefined} onChange={(e) => cambiarLimite(clave, e.target.value)} /></label>)}
+      </div>{errorLimites && <p className="error" id="error-limites" role="alert">{errorLimites.mensaje}</p>}
+      <button type="button" className="boton-principal" onClick={aplicarConfiguracion} disabled={enviandoConfiguracion || Boolean(errorLimites)} aria-busy={enviandoConfiguracion}>Aplicar configuración</button>
+      <div className={`oled-respuesta ${errorConfiguracion ? "texto-error" : ""}`} role="status" aria-live="polite" aria-busy={enviandoConfiguracion}>
+        {enviandoConfiguracion ? <><span className="indicador-carga" aria-hidden="true" /><span className="solo-lectores">Enviando configuración</span></> : mensajeConfiguracion}
+      </div>
+      <p>El límite de frío debe ser menor que el de calor, y el límite bajo de luz debe ser menor que el alto.</p></details>
     </section>
 
     <section id="controles" aria-labelledby="titulo-controles"><div className="seccion-titulo"><div><p className="sobre-titulo">02 / A UN TOQUE</p><h2 id="titulo-controles">Control de tu casa</h2></div></div><p className="descripcion-seccion">{ejemplo ? "Controles de demostración, sin envío de órdenes." : "Controla las luces, la puerta y la alarma. Los interruptores se actualizan al recibir el estado de la casa."}</p>{!ejemplo && errorEstados && <p className="error" role="status">{errorEstados}</p>}

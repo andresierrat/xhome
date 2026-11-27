@@ -15,6 +15,29 @@
 
 
 
+// Etapas de inicio y funcionamiento del sistema.
+enum Estado {
+  INICIO,
+  CONEXION_WIFI,
+  SINCRONIZACION_RELOJ,
+  CONEXION_MQTT,
+  FUNCIONAMIENTO
+};
+
+// El sistema comienza en la etapa de inicio.
+Estado estadoActual = INICIO;
+
+// Guarda cuando comenzo el estado y si acabamos de entrar.
+unsigned long tiempoAnterior = 0;
+bool nuevoEstado = true;
+
+// Cambia de estado y prepara su inicio, igual que en la practica.
+void cambiarEstado(Estado siguiente) {
+  estadoActual = siguiente;
+  tiempoAnterior = millis();
+  nuevoEstado = true;
+}
+
 // Clientes para la conexión Wi-Fi y MQTT.
 WiFiClient wifiClient;
 PubSubClient mqttClient(wifiClient);
@@ -79,6 +102,15 @@ int ordenLedAbajo = 0;
 int ordenLedArriba = 0;
 int ordenBuzzer = 0;
 
+// PENDIENTE: pin de la señal hacia el transistor que controla el ventilador.
+// Mientras sea -1, esta salida queda deshabilitada y no reporta estados.
+const int pinVentilador = -1;
+
+// Limite inicial de calor; despues se recibira desde el dashboard.
+float temperaturaEncenderVentilador = 28.0;
+const float diferenciaVentilador = 1.5;
+bool estadoVentilador = false;
+
 // Servo para abrir y cerrar la puerta desde el dashboard.
 Servo servoPuerta;
 
@@ -106,7 +138,155 @@ int estadoBuzzer = 0;
 
 
 
-// Inicializa entradas, sensores, OLED, Wi-Fi, reloj y configuracion MQTT.
+// Muestra la bienvenida y pasa a la conexion Wi-Fi.
+void estadoInicio() {
+  if (nuevoEstado) {
+    Serial.println("Estado: INICIO");
+
+    pantalla.clearDisplay();
+    pantalla.setTextSize(1);
+    pantalla.setTextColor(SSD1306_WHITE);
+    pantalla.setCursor(0, 0);
+    pantalla.println("Bienvenido a XHome");
+    pantalla.println("Iniciando...");
+    pantalla.display();
+
+    nuevoEstado = false;
+  }
+
+  cambiarEstado(CONEXION_WIFI);
+}
+
+// Inicia el Wi-Fi una vez al entrar y espera la conexion antes de pasar al reloj.
+void estadoWifi() {
+  if (nuevoEstado) {
+    Serial.println("Estado: CONEXION_WIFI");
+
+    pantalla.clearDisplay();
+    pantalla.setTextSize(1);
+    pantalla.setTextColor(SSD1306_WHITE);
+    pantalla.setCursor(0, 0);
+    pantalla.println("Conectando a Wi-Fi...");
+    pantalla.display();
+
+    if (WiFi.status() != WL_CONNECTED) {
+      WiFi.begin(ssid, wifiPassword);
+    }
+
+    tiempoAnterior = millis();
+    nuevoEstado = false;
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("WiFi conectado");
+    Serial.print("IP del Arduino: ");
+    Serial.println(WiFi.localIP());
+    cambiarEstado(SINCRONIZACION_RELOJ);
+  } else if (millis() - tiempoAnterior >= 10000) {
+    // Reintenta cada diez segundos si todavia no hay conexion.
+    Serial.println("Reintentando Wi-Fi...");
+    WiFi.begin(ssid, wifiPassword);
+    tiempoAnterior = millis();
+  }
+}
+
+// Intenta sincronizar el reloj una vez y despues pasa a la conexion MQTT.
+void estadoReloj() {
+  if (nuevoEstado) {
+    Serial.println("Estado: SINCRONIZACION_RELOJ");
+
+    pantalla.clearDisplay();
+    pantalla.setTextSize(1);
+    pantalla.setTextColor(SSD1306_WHITE);
+    pantalla.setCursor(0, 0);
+    pantalla.println("Sincronizando reloj...");
+    pantalla.display();
+
+    if (WiFi.status() == WL_CONNECTED && relojNtp.forceUpdate()) {
+      RTCTime horaInicial(relojNtp.getEpochTime());
+      RTC.setTime(horaInicial);
+      relojSincronizado = true;
+      Serial.println("Fecha y hora sincronizadas.");
+    } else {
+      Serial.println("No se pudo obtener la fecha y hora.");
+    }
+
+    nuevoEstado = false;
+  }
+
+  cambiarEstado(CONEXION_MQTT);
+}
+
+// Conecta al broker, se suscribe y reporta los estados antes de funcionar.
+void estadoMqtt() {
+  // Si se pierde la red, vuelve al estado de conexion Wi-Fi.
+  if (WiFi.status() != WL_CONNECTED) {
+    mqttClient.disconnect();
+    wifiClient.stop();
+    cambiarEstado(CONEXION_WIFI);
+    return;
+  }
+
+  if (mqttClient.connected()) {
+    cambiarEstado(FUNCIONAMIENTO);
+    return;
+  }
+
+  if (nuevoEstado) {
+    Serial.println("Estado: CONEXION_MQTT");
+
+    pantalla.clearDisplay();
+    pantalla.setTextSize(1);
+    pantalla.setTextColor(SSD1306_WHITE);
+    pantalla.setCursor(0, 0);
+    pantalla.println("Conectando a MQTT...");
+    pantalla.display();
+
+    nuevoEstado = false;
+  } else if (millis() - tiempoAnterior < 5000) {
+    return;
+  }
+
+  // Intenta al entrar y reintenta cada cinco segundos si falla.
+  tiempoAnterior = millis();
+  if (mqttClient.connect("XHomeArduino", mqttUser, mqttPassword)) {
+    Serial.println("MQTT conectado");
+
+    // Conserva las suscripciones a los controles del dashboard.
+    mqttClient.subscribe("actuadores/oled");
+    mqttClient.subscribe("actuadores/led/abajo");
+    mqttClient.subscribe("actuadores/led/arriba");
+    mqttClient.subscribe("actuadores/buzzer");
+    mqttClient.subscribe("actuadores/puerta");
+    // Escucha el limite de calor configurado desde el dashboard.
+    mqttClient.subscribe("configuracion/temperatura_calor");
+
+    // Reporta las luces solo cuando tienen un pin definido.
+    if (pinLedArriba >= 0) {
+      String mensajeLedArriba = String(ordenLedArriba);
+      mqttClient.publish("estados/luces/arriba", mensajeLedArriba.c_str());
+    }
+    if (pinLedAbajo >= 0) {
+      String mensajeLedAbajo = String(ordenLedAbajo);
+      mqttClient.publish("estados/luces/abajo", mensajeLedAbajo.c_str());
+    }
+
+    // Conserva los reportes de puerta, buzzer y vista OLED.
+    String mensajePuerta = String(estadoPuerta);
+    mqttClient.publish("estados/puerta", mensajePuerta.c_str());
+    String mensajeBuzzer = String(estadoBuzzer);
+    mqttClient.publish("estados/buzzer", mensajeBuzzer.c_str());
+    String mensajeOled = String(vistaOled);
+    mqttClient.publish("estados/oled", mensajeOled.c_str());
+
+    cambiarEstado(FUNCIONAMIENTO);
+  } else {
+    Serial.print("Error MQTT: ");
+    Serial.println(mqttClient.state());
+  }
+}
+
+// Inicializa entradas, salidas, sensores, OLED, reloj y configuracion MQTT.
 void setup() {
   // Inicia el puerto serie para mostrar mensajes de diagnostico.
   Serial.begin(9600);
@@ -127,6 +307,12 @@ void setup() {
   if (pinLedAbajo >= 0) {
     pinMode(pinLedAbajo, OUTPUT);
     digitalWrite(pinLedAbajo, LOW);
+  }
+
+  // Mantiene el ventilador apagado al iniciar cuando su pin esta definido.
+  if (pinVentilador >= 0) {
+    pinMode(pinVentilador, OUTPUT);
+    digitalWrite(pinVentilador, LOW);
   }
 
   // Configura el servo y ordena cerrar la puerta al iniciar.
@@ -170,107 +356,66 @@ void setup() {
     }
   }
 
-  // Muestra el mensaje inicial de bienvenida.
-  pantalla.clearDisplay();
-  pantalla.setTextSize(1);
-  pantalla.setTextColor(SSD1306_WHITE);
-  pantalla.setCursor(0, 0);
-  pantalla.println("Bienvenido a XHome");
-  pantalla.println("Iniciando...");
-  pantalla.display();
-
-  // Inicia la conexion al punto de acceso con las credenciales guardadas.
-  WiFi.begin(ssid, wifiPassword);
-
-  // Espera la conexion Wi-Fi y muestra el progreso por Serial.
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(1000);
-    Serial.println("Conectando al WiFi...");
-  }
-
-  // Confirma la conexion y muestra la IP asignada al Arduino.
-  Serial.println("WiFi conectado");
-  Serial.print("IP del Arduino: ");
-  Serial.println(WiFi.localIP());
-
   // Inicia el reloj interno y el cliente de hora por internet.
   RTC.begin();
   relojNtp.begin();
-
-  // Intenta sincronizar el RTC una vez; si falla, continua sin hora sincronizada.
-  if (relojNtp.forceUpdate()) {
-    RTCTime horaInicial(relojNtp.getEpochTime());
-    RTC.setTime(horaInicial);
-
-    relojSincronizado = true;
-    Serial.println("Fecha y hora sincronizadas.");
-  } else {
-    Serial.println("No se pudo obtener la fecha y hora.");
-  }
 
   // Configura la dirección y el puerto del broker MQTT.
   mqttClient.setServer(broker, 1883);
 
   // Indica que funcion procesara los mensajes MQTT recibidos.
   mqttClient.setCallback(callback);
+
+  // Prepara el comienzo de la maquina de estados.
+  tiempoAnterior = millis();
 }
 
 
 
 
-// Atiende MQTT, toma y publica lecturas, y refresca la OLED.
+// Selecciona la funcion de cada estado, como en la practica.
 void loop() {
-  // Intenta recuperar el Wi-Fi antes de conectar a MQTT.
+  switch (estadoActual) {
+    case INICIO:
+      estadoInicio();
+      break;
+
+    case CONEXION_WIFI:
+      estadoWifi();
+      break;
+
+    case SINCRONIZACION_RELOJ:
+      estadoReloj();
+      break;
+
+    case CONEXION_MQTT:
+      estadoMqtt();
+      break;
+
+    case FUNCIONAMIENTO:
+      estadoFuncionamiento();
+      break;
+  }
+}
+
+// Atiende sensores y actuadores mientras las conexiones estan disponibles.
+void estadoFuncionamiento() {
   if (WiFi.status() != WL_CONNECTED) {
     mqttClient.disconnect();
     wifiClient.stop();
-
-    Serial.println("Conectando al WiFi...");
-    WiFi.begin(ssid, wifiPassword);
-    delay(10000);
+    cambiarEstado(CONEXION_WIFI);
     return;
   }
-  // Intenta conectar al broker si no hay conexión MQTT.
+
   if (!mqttClient.connected()) {
-    Serial.println("Conectando a MQTT...");
+    cambiarEstado(CONEXION_MQTT);
+    return;
+  }
 
-    // Se identifica ante el broker con su nombre de cliente y credenciales.
-    if (mqttClient.connect("XHomeArduino", mqttUser, mqttPassword)) {
-      Serial.println("MQTT conectado");
-    
-      // Escucha las ordenes de luces, alarma y para seleccionar la vista de la OLED.
-      mqttClient.subscribe("actuadores/oled");
-      mqttClient.subscribe("actuadores/led/abajo");
-      mqttClient.subscribe("actuadores/led/arriba");
-      mqttClient.subscribe("actuadores/buzzer");
-      // Escucha las ordenes para abrir o cerrar la puerta.
-      mqttClient.subscribe("actuadores/puerta");
-
-      // Reporta las salidas de luces interiores solo si tienen un pin definido.
-      if (pinLedArriba >= 0) {
-        String mensajeLedArriba = String(ordenLedArriba);
-        mqttClient.publish("estados/luces/arriba", mensajeLedArriba.c_str());
-      }
-      if (pinLedAbajo >= 0) {
-        String mensajeLedAbajo = String(ordenLedAbajo);
-        mqttClient.publish("estados/luces/abajo", mensajeLedAbajo.c_str());
-      }
-
-      // Reporta la posicion ordenada de la puerta al conectar o reconectar.
-      String mensajePuerta = String(estadoPuerta);
-      mqttClient.publish("estados/puerta", mensajePuerta.c_str());
-
-      // Reporta el sonido y la vista OLED al conectar o reconectar.
-      String mensajeBuzzer = String(estadoBuzzer);
-      mqttClient.publish("estados/buzzer", mensajeBuzzer.c_str());
-      String mensajeOled = String(vistaOled);
-      mqttClient.publish("estados/oled", mensajeOled.c_str());
-    } else {
-      // Muestra el error y espera cinco segundos antes de volver a intentar.
-      Serial.print("Error MQTT: ");
-      Serial.println(mqttClient.state());
-      delay(5000);
-    }
+  if (nuevoEstado) {
+    Serial.println("Estado: FUNCIONAMIENTO");
+    actualizarPantalla();
+    nuevoEstado = false;
   }
 
   // Atiende la comunicación MQTT.
@@ -283,6 +428,9 @@ void loop() {
     // Actualiza temperatura y presion en las variables globales.
     temperatura = bmp.readTemperature();
     presion = bmp.readPressure() / 100.0;
+
+    // Actualiza el ventilador con la nueva temperatura.
+    actualizarVentilador();
 
     // Toma una medicion de distancia cada cinco segundos.
     VL53L0X_RangingMeasurementData_t medida;
@@ -496,6 +644,20 @@ void callback(char* topic, byte* payload, unsigned int length) {
   Serial.print(topic);
   Serial.print(" : ");
   Serial.println(mensaje);
+  // Recibe el limite de calor configurado desde el dashboard.
+  if (String(topic) == "configuracion/temperatura_calor") {
+    temperaturaEncenderVentilador = mensaje.toFloat();
+
+    Serial.print("Nuevo limite de calor: ");
+    Serial.println(temperaturaEncenderVentilador);
+
+    // Revisa el ventilador si ya hay una temperatura medida.
+    if (lecturasDisponibles) {
+      actualizarVentilador();
+    }
+
+    return;
+  }
 
   // Selecciona una de las siete vistas de la OLED.
   if (String(topic) == "actuadores/oled") {
@@ -576,5 +738,30 @@ void actualizarAlarma() {
   if (mqttClient.connected()) {
     String mensajeBuzzer = String(estadoBuzzer);
     mqttClient.publish("estados/buzzer", mensajeBuzzer.c_str());
+  }
+}
+
+// Control automatico con dos limites, como en la prueba del motor.
+void actualizarVentilador() {
+  if (pinVentilador < 0) {
+    return;
+  }
+
+  if (!estadoVentilador && temperatura >= temperaturaEncenderVentilador) {
+    estadoVentilador = true;
+  } else if (estadoVentilador && temperatura <= temperaturaEncenderVentilador - diferenciaVentilador) {
+    estadoVentilador = false;
+  }
+
+  digitalWrite(pinVentilador, estadoVentilador ? HIGH : LOW);
+
+  // Diagnostico para las pruebas de la maqueta.
+  Serial.print("Ventilador: ");
+  Serial.println(estadoVentilador ? "Encendido" : "Apagado");
+
+  // Publica la salida ordenada; el receptor y dashboard se integraran despues.
+  if (mqttClient.connected()) {
+    String mensajeVentilador = String(estadoVentilador ? 1 : 0);
+    mqttClient.publish("estados/ventilador", mensajeVentilador.c_str());
   }
 }
