@@ -155,6 +155,20 @@ def resumen(tipo: str = "temperatura"):
         (tipo,),
     )
 
+# Consulta el ultimo estado registrado de cada actuador.
+@app.get("/estados/ultimos")
+def ultimos_estados():
+    return consultar(
+        "SELECT a.id_actuador, a.nombre, e.estado, e.fecha_hora "
+        "FROM actuadores a JOIN estados e "
+        "ON e.id_actuador = a.id_actuador "
+        "WHERE e.id_estado = ("
+        "SELECT MAX(id_estado) FROM estados "
+        "WHERE id_actuador = a.id_actuador"
+        ") "
+        "ORDER BY a.id_actuador"
+    )
+
 # Define los campos que debe contener el JSON recibido.
 class LecturaNueva(BaseModel):
     id_sensor: int

@@ -69,6 +69,11 @@ bool lecturasDisponibles = false;
 unsigned long ultimaPantalla = 0;
 const unsigned long intervaloPantalla = 1000;
 
+// PENDIENTE: sustituir -1 por los pines reales de control de cada piso.
+// Mientras sean -1, no se activan salidas ni se reportan estados de luces.
+const int pinLedArriba = -1;
+const int pinLedAbajo = -1;
+
 // Guarda las ordenes recibidas desde la pagina.
 int ordenLedAbajo = 0;
 int ordenLedArriba = 0;
@@ -82,6 +87,22 @@ const int pinServo = 9;
 const int anguloCerrado = 0;
 const int anguloAbierto = 90;
 
+// Posicion ordenada de la puerta: 0 cerrada, 1 abierta.
+int estadoPuerta = 0;
+
+// Pin provisional del buzzer.
+const int pinBuzzer = 6;
+
+// Umbrales ADC de demostracion: ajustar al probar el MQ-135.
+const int limiteActivarGas = 600;
+const int limiteDesactivarGas = 550;
+
+// Guarda la alerta automatica detectada con el MQ-135.
+bool alertaGas = false;
+
+// Estado del sonido: 0 apagado, 1 activado.
+int estadoBuzzer = 0;
+
 
 
 
@@ -94,6 +115,19 @@ void setup() {
   pinMode(pinMq135, INPUT);
   pinMode(pinLuz, INPUT);
   pinMode(pinLluvia, INPUT);
+  // Configura el buzzer y lo mantiene apagado al iniciar.
+  pinMode(pinBuzzer, OUTPUT);
+  noTone(pinBuzzer);
+
+  // Mantiene apagadas las luces interiores cuando sus pines estan definidos.
+  if (pinLedArriba >= 0) {
+    pinMode(pinLedArriba, OUTPUT);
+    digitalWrite(pinLedArriba, LOW);
+  }
+  if (pinLedAbajo >= 0) {
+    pinMode(pinLedAbajo, OUTPUT);
+    digitalWrite(pinLedAbajo, LOW);
+  }
 
   // Configura el servo y ordena cerrar la puerta al iniciar.
   servoPuerta.attach(pinServo);
@@ -211,6 +245,26 @@ void loop() {
       mqttClient.subscribe("actuadores/buzzer");
       // Escucha las ordenes para abrir o cerrar la puerta.
       mqttClient.subscribe("actuadores/puerta");
+
+      // Reporta las salidas de luces interiores solo si tienen un pin definido.
+      if (pinLedArriba >= 0) {
+        String mensajeLedArriba = String(ordenLedArriba);
+        mqttClient.publish("estados/luces/arriba", mensajeLedArriba.c_str());
+      }
+      if (pinLedAbajo >= 0) {
+        String mensajeLedAbajo = String(ordenLedAbajo);
+        mqttClient.publish("estados/luces/abajo", mensajeLedAbajo.c_str());
+      }
+
+      // Reporta la posicion ordenada de la puerta al conectar o reconectar.
+      String mensajePuerta = String(estadoPuerta);
+      mqttClient.publish("estados/puerta", mensajePuerta.c_str());
+
+      // Reporta el sonido y la vista OLED al conectar o reconectar.
+      String mensajeBuzzer = String(estadoBuzzer);
+      mqttClient.publish("estados/buzzer", mensajeBuzzer.c_str());
+      String mensajeOled = String(vistaOled);
+      mqttClient.publish("estados/oled", mensajeOled.c_str());
     } else {
       // Muestra el error y espera cinco segundos antes de volver a intentar.
       Serial.print("Error MQTT: ");
@@ -243,6 +297,8 @@ void loop() {
 
     // Actualiza gas, luz y lluvia en las variables globales.
     gas = analogRead(pinMq135);
+    // Revisa la alarma con la nueva lectura del MQ-135.
+    actualizarAlarma();
     luz = analogRead(pinLuz);
     lluvia = digitalRead(pinLluvia);
 
@@ -287,6 +343,10 @@ void loop() {
       mqttClient.publish("sensores/mq-135", mensajeGas.c_str());
       mqttClient.publish("sensores/luz", mensajeLuz.c_str());
       mqttClient.publish("sensores/lluvia", mensajeLluvia.c_str());
+
+      // Repite el reporte de la OLED cada cinco segundos junto a las lecturas.
+      String mensajeOled = String(vistaOled);
+      mqttClient.publish("estados/oled", mensajeOled.c_str());
     }
 
     // Muestra y publica la distancia solo si la medicion es valida.
@@ -442,27 +502,79 @@ void callback(char* topic, byte* payload, unsigned int length) {
     if (length == 1 && mensaje[0] >= '1' && mensaje[0] <= '7') {
       vistaOled = mensaje.toInt();
       actualizarPantalla();
+
+      // Reporta la vista seleccionada despues de actualizar la pantalla.
+      String mensajeOled = String(vistaOled);
+      mqttClient.publish("estados/oled", mensajeOled.c_str());
     }
   }
 
   // Acepta solo 0 o 1 para las luces y la alarma.
   else if (mensaje == "0" || mensaje == "1") {
+    // Aplica y reporta la salida de cada piso por separado.
     if (String(topic) == "actuadores/led/abajo") {
-      ordenLedAbajo = mensaje.toInt();
+      if (pinLedAbajo >= 0) {
+        ordenLedAbajo = mensaje.toInt();
+        digitalWrite(pinLedAbajo, ordenLedAbajo == 1 ? HIGH : LOW);
+        String mensajeLedAbajo = String(ordenLedAbajo);
+        mqttClient.publish("estados/luces/abajo", mensajeLedAbajo.c_str());
+      } else {
+        Serial.println("Pendiente definir el pin de luces de abajo.");
+      }
     }
     else if (String(topic) == "actuadores/led/arriba") {
-      ordenLedArriba = mensaje.toInt();
+      if (pinLedArriba >= 0) {
+        ordenLedArriba = mensaje.toInt();
+        digitalWrite(pinLedArriba, ordenLedArriba == 1 ? HIGH : LOW);
+        String mensajeLedArriba = String(ordenLedArriba);
+        mqttClient.publish("estados/luces/arriba", mensajeLedArriba.c_str());
+      } else {
+        Serial.println("Pendiente definir el pin de luces de arriba.");
+      }
     }
+    // Aplica la orden manual sin esperar otra lectura del sensor.
     else if (String(topic) == "actuadores/buzzer") {
       ordenBuzzer = mensaje.toInt();
+      actualizarAlarma();
     }
-    // Abre o cierra la puerta segun la orden recibida.
+    // Aplica la orden y reporta la posicion ordenada del servo.
     else if (String(topic) == "actuadores/puerta") {
-      if (mensaje == "1") {
+      estadoPuerta = mensaje.toInt();
+
+      if (estadoPuerta == 1) {
         servoPuerta.write(anguloAbierto);
       } else {
         servoPuerta.write(anguloCerrado);
       }
+
+      // Envia el estado para que Python lo guarde en MySQL.
+      String mensajeEstado = String(estadoPuerta);
+      mqttClient.publish("estados/puerta", mensajeEstado.c_str());
     }
+  }
+}
+
+// Controla el sonido y reporta su estado por MQTT.
+void actualizarAlarma() {
+  // Actualiza la alerta usando los limites de demostracion.
+  if (!alertaGas && gas >= limiteActivarGas) {
+    alertaGas = true;
+  } else if (alertaGas && gas <= limiteDesactivarGas) {
+    alertaGas = false;
+  }
+
+  // Suena por activacion manual o por alerta de gas.
+  if (ordenBuzzer == 1 || alertaGas) {
+    tone(pinBuzzer, 1000);
+    estadoBuzzer = 1;
+  } else {
+    noTone(pinBuzzer);
+    estadoBuzzer = 0;
+  }
+
+  // Reporta el resultado para guardarlo en la base de datos.
+  if (mqttClient.connected()) {
+    String mensajeBuzzer = String(estadoBuzzer);
+    mqttClient.publish("estados/buzzer", mensajeBuzzer.c_str());
   }
 }

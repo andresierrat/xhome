@@ -34,3 +34,28 @@ ON DUPLICATE KEY UPDATE
     unidad = VALUES(unidad),
     cuarto = VALUES(cuarto),
     topico_mqtt = VALUES(topico_mqtt);
+
+CREATE TABLE IF NOT EXISTS actuadores (
+    id_actuador INT AUTO_INCREMENT PRIMARY KEY,
+    nombre VARCHAR(100) NOT NULL UNIQUE,
+    topico_mqtt VARCHAR(100) UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS estados (
+    id_estado INT AUTO_INCREMENT PRIMARY KEY,
+    id_actuador INT NOT NULL,
+    estado int NOT NULL,
+    fecha_hora DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (id_actuador) REFERENCES actuadores (id_actuador)
+);
+
+-- Conserva los IDs usados por el receptor y el dashboard.
+INSERT INTO actuadores (id_actuador, nombre, topico_mqtt)
+VALUES
+    (1, 'Leds planta alta', 'estados/luces/arriba'),
+    (2, 'Leds planta baja', 'estados/luces/abajo'),
+    (4, 'Buzzer', 'estados/buzzer'),
+    (5, 'Servomotor', 'estados/puerta'),
+    (6, 'Pantalla OLED', 'estados/oled')
+ON DUPLICATE KEY UPDATE
+    topico_mqtt = VALUES(topico_mqtt);

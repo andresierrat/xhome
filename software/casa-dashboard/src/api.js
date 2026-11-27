@@ -13,11 +13,6 @@ export async function getJSON(ruta) {
   return respuesta.json();
 }
 
-// Extrae la hora y los minutos de una fecha para las gráficas.
-export function hora(fechaHora) {
-  return fechaHora.slice(11, 16);
-}
-
 // Envía una orden para controlar las luces de un piso.
 export async function controlarLed(piso, estado) {
   const respuesta = await fetch(API_URL + `/actuadores/led/${piso}`, {
