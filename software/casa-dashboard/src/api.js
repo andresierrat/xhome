@@ -80,20 +80,3 @@ export async function controlarPuerta(estado) {
 
   return respuesta.json();
 }
-
-// Envia a la API el limite de calor para el ventilador.
-export async function configurarCalor(temperatura) {
-  const respuesta = await fetch(API_URL + "/configuracion/temperatura_calor", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ temperatura }),
-  });
-
-  if (!respuesta.ok) {
-    throw new Error("No se pudo enviar el límite de calor");
-  }
-
-  return respuesta.json();
-}

@@ -23,7 +23,6 @@ def on_connect(client, userdata, flags, reason_code, properties):
     client.subscribe("sensores/presion")
     client.subscribe("sensores/distancia")
     client.subscribe("sensores/mq-135")
-    client.subscribe("sensores/luz")
     client.subscribe("sensores/lluvia")
     client.subscribe("estados/luces/arriba")
     client.subscribe("estados/luces/abajo")
@@ -72,17 +71,6 @@ def insert_mq135(valor):
     """
     cur = cn.cursor()
     cur.execute(sql, (4,valor))
-    cn.commit()
-    nuevo_id = cur.lastrowid
-    print(f"Se inserto un valor con id: {nuevo_id}")
-    cur.close()
-
-def insert_luz(valor):
-    sql= """
-        INSERT INTO lecturas (id_sensor, valor) VALUES (%s,%s)
-    """
-    cur = cn.cursor()
-    cur.execute(sql, (5,valor))
     cn.commit()
     nuevo_id = cur.lastrowid
     print(f"Se inserto un valor con id: {nuevo_id}")
@@ -163,8 +151,6 @@ def on_message(client, userdata, msg):
         insert_distancia(msg.payload)
     elif(msg.topic=="sensores/mq-135"):
         insert_mq135(msg.payload)
-    elif(msg.topic=="sensores/luz"):
-        insert_luz(msg.payload)
     elif(msg.topic=="sensores/lluvia"):
         insert_lluvia(msg.payload)
     elif(msg.topic=="estados/luces/arriba"):

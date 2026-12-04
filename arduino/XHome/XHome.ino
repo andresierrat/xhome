@@ -42,12 +42,12 @@ void cambiarEstado(Estado siguiente) {
 WiFiClient wifiClient;
 PubSubClient mqttClient(wifiClient);
 
-// PENDIENTE: sustituir por la IPv4 de la computadora conectada al hotspot.
-IPAddress broker(0, 0, 0, 0);
+// IPv4 de la computadora que ejecuta el broker en la red Wi-Fi actual.
+IPAddress broker(172, 20, 10, 9);
 
 // Configura NTP con un desfase de UTC-6 para sincronizar el RTC al iniciar.
 WiFiUDP ntpUDP;
-NTPClient relojNtp(ntpUDP, "pool.ntp.org", -6 * 3600, 60000);
+NTPClient relojNtp(ntpUDP, "time.google.com", -6 * 3600, 60000);
 
 // Indica si el RTC ya tiene una fecha y hora sincronizadas.
 bool relojSincronizado = false;
@@ -58,14 +58,18 @@ const unsigned long intervaloLectura = 5000;
 
 // Sensor de temperatura y presión.
 Adafruit_BMP280 bmp;
+bool bmpDisponible = false;
 
 // Sensor de distancia.
 Adafruit_VL53L0X distancia;
 
-// Pines provisionales: entradas analogicas de gas y luz, y salida DO del modulo de lluvia.
+// Pines de los sensores analogicos.
 const int pinMq135 = A0;
-const int pinLuz = A1;
-const int pinLluvia = 2;
+const int pinLluvia = A1;
+// Conexion confirmada: salida AO del modulo de lluvia al pin A1.
+// Por debajo de 700 se considera lluvia: 1 = lluvia, 0 = seco.
+const int umbralLluvia = 700;
+const bool lluviaConfirmada = true;
 
 // Pantalla OLED de 128 x 64 pixeles conectada al bus I2C.
 const int anchoPantalla = 128;
@@ -77,7 +81,6 @@ Adafruit_SSD1306 pantalla(anchoPantalla, altoPantalla, &Wire, -1);
 float temperatura = 0;
 float presion = 0;
 int gas = 0;
-int luz = 0;
 int lluvia = 0;
 int distanciaMm = 0;
 bool distanciaValida = false;
@@ -92,42 +95,34 @@ bool lecturasDisponibles = false;
 unsigned long ultimaPantalla = 0;
 const unsigned long intervaloPantalla = 1000;
 
-// PENDIENTE: sustituir -1 por los pines reales de control de cada piso.
-// Mientras sean -1, no se activan salidas ni se reportan estados de luces.
-const int pinLedArriba = -1;
-const int pinLedAbajo = -1;
+// Todos los LEDs de cada piso reciben la misma orden del dashboard.
+const int pinLedArriba = 13;
+const int pinLedAbajo = 12;
+const int pinLedAbajo2 = 11;
+const int pinLedAbajo3 = 10;
 
 // Guarda las ordenes recibidas desde la pagina.
 int ordenLedAbajo = 0;
 int ordenLedArriba = 0;
 int ordenBuzzer = 0;
 
-// PENDIENTE: pin de la señal hacia el transistor que controla el ventilador.
-// Mientras sea -1, esta salida queda deshabilitada y no reporta estados.
-const int pinVentilador = -1;
-
-// Limite inicial de calor; despues se recibira desde el dashboard.
-float temperaturaEncenderVentilador = 28.0;
-const float diferenciaVentilador = 1.5;
-bool estadoVentilador = false;
-
 // Servo para abrir y cerrar la puerta desde el dashboard.
 Servo servoPuerta;
 
-// Pin y angulos provisionales: ajustar con la maqueta.
+// Pin y angulos confirmados para la puerta de la maqueta.
 const int pinServo = 9;
-const int anguloCerrado = 0;
-const int anguloAbierto = 90;
+const int anguloCerrado = 90;
+const int anguloAbierto = 30;
 
 // Posicion ordenada de la puerta: 0 cerrada, 1 abierta.
 int estadoPuerta = 0;
 
-// Pin provisional del buzzer.
-const int pinBuzzer = 6;
+// Pin confirmado del buzzer.
+const int pinBuzzer = 8;
 
 // Umbrales ADC de demostracion: ajustar al probar el MQ-135.
-const int limiteActivarGas = 600;
-const int limiteDesactivarGas = 550;
+const int limiteActivarGas = 530;
+const int limiteDesactivarGas = 515;
 
 // Guarda la alerta automatica detectada con el MQ-135.
 bool alertaGas = false;
@@ -202,13 +197,34 @@ void estadoReloj() {
     pantalla.println("Sincronizando reloj...");
     pantalla.display();
 
-    if (WiFi.status() == WL_CONNECTED && relojNtp.forceUpdate()) {
+    // Abre la comunicacion NTP con Wi-Fi ya conectado.
+    relojNtp.end();
+    relojNtp.begin();
+
+    bool sincronizado = false;
+    if (WiFi.status() == WL_CONNECTED) {
+      for (int intento = 1; intento <= 3; intento++) {
+        Serial.print("Intento NTP ");
+        Serial.print(intento);
+        Serial.println(" de 3: time.google.com");
+
+        if (relojNtp.forceUpdate()) {
+          sincronizado = true;
+          break;
+        }
+        Serial.println("Sin respuesta NTP.");
+        if (intento < 3) delay(1000);
+      }
+    }
+
+    if (sincronizado) {
       RTCTime horaInicial(relojNtp.getEpochTime());
       RTC.setTime(horaInicial);
       relojSincronizado = true;
-      Serial.println("Fecha y hora sincronizadas.");
+      Serial.print("Fecha y hora sincronizadas: ");
+      Serial.println(relojNtp.getFormattedTime());
     } else {
-      Serial.println("No se pudo obtener la fecha y hora.");
+      Serial.println("No se pudo obtener la fecha y hora tras tres intentos.");
     }
 
     nuevoEstado = false;
@@ -258,8 +274,6 @@ void estadoMqtt() {
     mqttClient.subscribe("actuadores/led/arriba");
     mqttClient.subscribe("actuadores/buzzer");
     mqttClient.subscribe("actuadores/puerta");
-    // Escucha el limite de calor configurado desde el dashboard.
-    mqttClient.subscribe("configuracion/temperatura_calor");
 
     // Reporta las luces solo cuando tienen un pin definido.
     if (pinLedArriba >= 0) {
@@ -291,10 +305,9 @@ void setup() {
   // Inicia el puerto serie para mostrar mensajes de diagnostico.
   Serial.begin(9600);
 
-  // Configura como entradas los pines de MQ-135, LDR y lluvia.
+  // Configura como entradas los pines de MQ-135 y lluvia.
   pinMode(pinMq135, INPUT);
-  pinMode(pinLuz, INPUT);
-  pinMode(pinLluvia, INPUT);
+  if (lluviaConfirmada) pinMode(pinLluvia, INPUT);
   // Configura el buzzer y lo mantiene apagado al iniciar.
   pinMode(pinBuzzer, OUTPUT);
   noTone(pinBuzzer);
@@ -307,12 +320,10 @@ void setup() {
   if (pinLedAbajo >= 0) {
     pinMode(pinLedAbajo, OUTPUT);
     digitalWrite(pinLedAbajo, LOW);
-  }
-
-  // Mantiene el ventilador apagado al iniciar cuando su pin esta definido.
-  if (pinVentilador >= 0) {
-    pinMode(pinVentilador, OUTPUT);
-    digitalWrite(pinVentilador, LOW);
+    pinMode(pinLedAbajo2, OUTPUT);
+    digitalWrite(pinLedAbajo2, LOW);
+    pinMode(pinLedAbajo3, OUTPUT);
+    digitalWrite(pinLedAbajo3, LOW);
   }
 
   // Configura el servo y ordena cerrar la puerta al iniciar.
@@ -323,19 +334,16 @@ void setup() {
   Wire.begin();
 
   // Busca el BMP280 en la direccion 0x76.
-  bool sensorDetectado = bmp.begin(0x76);
+  bmpDisponible = bmp.begin(0x76);
 
-  if (!sensorDetectado) {
+  if (!bmpDisponible) {
     // Prueba la direccion alternativa si no respondio en 0x76.
-    sensorDetectado = bmp.begin(0x77);
+    bmpDisponible = bmp.begin(0x77);
   }
 
-  if (!sensorDetectado) {
-    // Informa del fallo y detiene el programa si no encuentra el sensor.
-    Serial.println("No se encontro el BMP280.");
-    while (true) {
-      delay(1000);
-    }
+  if (!bmpDisponible) {
+    // Permite probar lo demas sin publicar temperatura ni presion ficticias.
+    Serial.println("BMP280 pendiente. Temperatura y presion no disponibles.");
   }
 
   // Inicia el sensor de distancia y comprueba que responda.
@@ -356,9 +364,8 @@ void setup() {
     }
   }
 
-  // Inicia el reloj interno y el cliente de hora por internet.
+  // Inicia el reloj interno; NTP se inicia despues de conectar Wi-Fi.
   RTC.begin();
-  relojNtp.begin();
 
   // Configura la dirección y el puerto del broker MQTT.
   mqttClient.setServer(broker, 1883);
@@ -426,11 +433,10 @@ void estadoFuncionamiento() {
     ultimaLectura = millis();
 
     // Actualiza temperatura y presion en las variables globales.
-    temperatura = bmp.readTemperature();
-    presion = bmp.readPressure() / 100.0;
-
-    // Actualiza el ventilador con la nueva temperatura.
-    actualizarVentilador();
+    if (bmpDisponible) {
+      temperatura = bmp.readTemperature();
+      presion = bmp.readPressure() / 100.0;
+    }
 
     // Toma una medicion de distancia cada cinco segundos.
     VL53L0X_RangingMeasurementData_t medida;
@@ -443,39 +449,40 @@ void estadoFuncionamiento() {
       distanciaMm = medida.RangeMilliMeter;
     }
 
-    // Actualiza gas, luz y lluvia en las variables globales.
+    // Actualiza gas y lluvia en las variables globales.
     gas = analogRead(pinMq135);
     // Revisa la alarma con la nueva lectura del MQ-135.
     actualizarAlarma();
-    luz = analogRead(pinLuz);
-    lluvia = digitalRead(pinLluvia);
+    if (lluviaConfirmada) {
+      int lecturaLluvia = analogRead(pinLluvia);
+      lluvia = (lecturaLluvia < umbralLluvia) ? 1 : 0;
+    }
 
     // Indica que ya se tomaron las primeras lecturas.
     lecturasDisponibles = true;
 
-    // Muestra gas, luz y lluvia por Serial durante las pruebas.
+    // Muestra gas y lluvia por Serial durante las pruebas.
     Serial.print("MQ-135: ");
     Serial.println(gas);
 
-    Serial.print("Luz: ");
-    Serial.println(luz);
+    if (lluviaConfirmada) {
+      Serial.print("Lluvia: ");
+      Serial.println(lluvia);
+    }
 
-    Serial.print("Lluvia: ");
-    Serial.println(lluvia);
-
-    // Convierte gas, luz y lluvia a texto numerico sin unidades.
+    // Convierte gas y lluvia a texto numerico sin unidades.
     String mensajeGas = String(gas);
-    String mensajeLuz = String(luz);
     String mensajeLluvia = String(lluvia);
 
     // Muestra temperatura y presion por Serial durante las pruebas.
-    Serial.print("Temperatura: ");
-    Serial.print(temperatura);
-    Serial.println(" C");
-
-    Serial.print("Presion: ");
-    Serial.print(presion);
-    Serial.println(" hPa");
+    if (bmpDisponible) {
+      Serial.print("Temperatura: ");
+      Serial.print(temperatura);
+      Serial.println(" C");
+      Serial.print("Presion: ");
+      Serial.print(presion);
+      Serial.println(" hPa");
+    }
 
     // Convierte temperatura y presion a texto numerico con dos decimales.
     String mensajeTemperatura = String(temperatura, 2);
@@ -484,13 +491,14 @@ void estadoFuncionamiento() {
     // Envia un numero por topico cuando hay conexion MQTT.
     if (mqttClient.connected()) {
       // Publica temperatura y presion en sus respectivos topicos.
-      mqttClient.publish("sensores/temperatura", mensajeTemperatura.c_str());
-      mqttClient.publish("sensores/presion", mensajePresion.c_str());
+      if (bmpDisponible) {
+        mqttClient.publish("sensores/temperatura", mensajeTemperatura.c_str());
+        mqttClient.publish("sensores/presion", mensajePresion.c_str());
+      }
 
-      // Publica gas, luz y lluvia en sus respectivos topicos.
+      // Publica gas y lluvia en sus respectivos topicos.
       mqttClient.publish("sensores/mq-135", mensajeGas.c_str());
-      mqttClient.publish("sensores/luz", mensajeLuz.c_str());
-      mqttClient.publish("sensores/lluvia", mensajeLluvia.c_str());
+      if (lluviaConfirmada) mqttClient.publish("sensores/lluvia", mensajeLluvia.c_str());
 
       // Repite el reporte de la OLED cada cinco segundos junto a las lecturas.
       String mensajeOled = String(vistaOled);
@@ -530,7 +538,7 @@ void estadoFuncionamiento() {
 
 
 
-// Dibuja una de siete vistas: bienvenida y reloj, temperatura, presion, distancia, gas, luz o lluvia.
+// Dibuja una de seis vistas: bienvenida y reloj, temperatura, presion, distancia, gas o lluvia.
 void actualizarPantalla() {
   pantalla.clearDisplay();
   pantalla.setTextSize(1);
@@ -579,6 +587,10 @@ void actualizarPantalla() {
     case 2:
       // Temperatura en grados Celsius.
       pantalla.println("Temperatura");
+      if (!bmpDisponible) {
+        pantalla.println("BMP pendiente");
+        break;
+      }
       pantalla.print(temperatura, 2);
       pantalla.println(" C");
       break;
@@ -586,6 +598,10 @@ void actualizarPantalla() {
     case 3:
       // Presion atmosferica en hectopascales.
       pantalla.println("Presion");
+      if (!bmpDisponible) {
+        pantalla.println("BMP pendiente");
+        break;
+      }
       pantalla.print(presion, 2);
       pantalla.println(" hPa");
       break;
@@ -610,17 +626,13 @@ void actualizarPantalla() {
       break;
 
     case 6:
-      // Valor analogico de la fotorresistencia.
-      pantalla.println("Luz");
-      pantalla.print(luz);
-      pantalla.println(" ADC");
-      break;
-
-    case 7:
-      // Muestra el nivel 0 o 1; su significado se confirmara al probar el modulo.
+      // Muestra el estado de lluvia calculado a partir de la lectura analogica.
       pantalla.println("Lluvia");
-      pantalla.print("Lectura digital: ");
-      pantalla.println(lluvia);
+      if (!lluviaConfirmada) {
+        pantalla.println("Conexion pendiente");
+        break;
+      }
+      pantalla.println(lluvia == 1 ? "Esta lloviendo" : "Sin lluvia");
       break;
   }
 
@@ -644,24 +656,9 @@ void callback(char* topic, byte* payload, unsigned int length) {
   Serial.print(topic);
   Serial.print(" : ");
   Serial.println(mensaje);
-  // Recibe el limite de calor configurado desde el dashboard.
-  if (String(topic) == "configuracion/temperatura_calor") {
-    temperaturaEncenderVentilador = mensaje.toFloat();
-
-    Serial.print("Nuevo limite de calor: ");
-    Serial.println(temperaturaEncenderVentilador);
-
-    // Revisa el ventilador si ya hay una temperatura medida.
-    if (lecturasDisponibles) {
-      actualizarVentilador();
-    }
-
-    return;
-  }
-
-  // Selecciona una de las siete vistas de la OLED.
+  // Selecciona una de las seis vistas de la OLED.
   if (String(topic) == "actuadores/oled") {
-    if (length == 1 && mensaje[0] >= '1' && mensaje[0] <= '7') {
+    if (length == 1 && mensaje[0] >= '1' && mensaje[0] <= '6') {
       vistaOled = mensaje.toInt();
       actualizarPantalla();
 
@@ -678,6 +675,8 @@ void callback(char* topic, byte* payload, unsigned int length) {
       if (pinLedAbajo >= 0) {
         ordenLedAbajo = mensaje.toInt();
         digitalWrite(pinLedAbajo, ordenLedAbajo == 1 ? HIGH : LOW);
+        digitalWrite(pinLedAbajo2, ordenLedAbajo == 1 ? HIGH : LOW);
+        digitalWrite(pinLedAbajo3, ordenLedAbajo == 1 ? HIGH : LOW);
         String mensajeLedAbajo = String(ordenLedAbajo);
         mqttClient.publish("estados/luces/abajo", mensajeLedAbajo.c_str());
       } else {
@@ -738,30 +737,5 @@ void actualizarAlarma() {
   if (mqttClient.connected()) {
     String mensajeBuzzer = String(estadoBuzzer);
     mqttClient.publish("estados/buzzer", mensajeBuzzer.c_str());
-  }
-}
-
-// Control automatico con dos limites, como en la prueba del motor.
-void actualizarVentilador() {
-  if (pinVentilador < 0) {
-    return;
-  }
-
-  if (!estadoVentilador && temperatura >= temperaturaEncenderVentilador) {
-    estadoVentilador = true;
-  } else if (estadoVentilador && temperatura <= temperaturaEncenderVentilador - diferenciaVentilador) {
-    estadoVentilador = false;
-  }
-
-  digitalWrite(pinVentilador, estadoVentilador ? HIGH : LOW);
-
-  // Diagnostico para las pruebas de la maqueta.
-  Serial.print("Ventilador: ");
-  Serial.println(estadoVentilador ? "Encendido" : "Apagado");
-
-  // Publica la salida ordenada; el receptor y dashboard se integraran despues.
-  if (mqttClient.connected()) {
-    String mensajeVentilador = String(estadoVentilador ? 1 : 0);
-    mqttClient.publish("estados/ventilador", mensajeVentilador.c_str());
   }
 }

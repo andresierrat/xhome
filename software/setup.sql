@@ -21,14 +21,14 @@ CREATE TABLE IF NOT EXISTS lecturas (
     FOREIGN KEY (id_sensor) REFERENCES sensores (id_sensor)
 );
 
-INSERT INTO sensores (nombre, tipo, unidad, cuarto, topico_mqtt)
+-- Conserva los IDs usados por el receptor y el dashboard.
+INSERT INTO sensores (id_sensor, nombre, tipo, unidad, cuarto, topico_mqtt)
 VALUES
-    ('BMP 280 temperatura', 'temperatura', '°C', 'cocina', 'sensores/temperatura'),
-    ('BMP 280 presion', 'presion', 'hPa', 'techo', 'sensores/presion'),
-    ('VL53L0X', 'distancia', 'mm', 'entrada', 'sensores/distancia'),
-    ('MQ-135', 'gas', 'ADC', 'cocina', 'sensores/mq-135'),
-    ('Fotorresistencia LDR', 'luz', 'ADC', 'techo', 'sensores/luz'),
-    ('HW-028', 'lluvia', '0/1', 'techo', 'sensores/lluvia')
+    (1, 'BMP 280 temperatura', 'temperatura', '°C', 'cocina', 'sensores/temperatura'),
+    (2, 'BMP 280 presion', 'presion', 'hPa', 'techo', 'sensores/presion'),
+    (3, 'VL53L0X', 'distancia', 'mm', 'entrada', 'sensores/distancia'),
+    (4, 'MQ-135', 'gas', 'ADC', 'cocina', 'sensores/mq-135'),
+    (6, 'HW-028', 'lluvia', '0/1', 'techo', 'sensores/lluvia')
 ON DUPLICATE KEY UPDATE
     tipo = VALUES(tipo),
     unidad = VALUES(unidad),
